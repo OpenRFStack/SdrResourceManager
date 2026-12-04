@@ -2851,6 +2851,11 @@ void ResourceManager::activateTask(const std::string& task_id)
     if (!rec.trigger_params)
         for (auto& st : to_start)
             st->start();
+    // The executors own references to the streamers they drive (RM-112).
+    if (rt.scan_exec)
+        rt.scan_exec->keepAlive(rt.streamers);
+    if (rt.trig_mon)
+        rt.trig_mon->keepAlive(rt.streamers);
     if (rt.scan_exec)
         rt.scan_exec->start();
     if (rt.trig_mon)

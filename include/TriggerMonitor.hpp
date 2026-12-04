@@ -25,6 +25,7 @@ triggers a capture window and decrements the max_captures counter.
 #include <atomic>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -52,6 +53,13 @@ public:
     TriggerMonitor& operator=(const TriggerMonitor&) = delete;
 
     void start();
+
+    /// Hold the streamers for this object's lifetime (see keep_alive_).
+    void keepAlive(std::vector<std::shared_ptr<IQStreamer>> s)
+    {
+        keep_alive_ = std::move(s);
+    }
+
     void stop();
 
     bool isRunning() const
@@ -76,6 +84,12 @@ private:
     SoapySDR::Stream*        stream_;
     IQStreamer*              streamer_;
     std::vector<IQStreamer*> also_;  // other streams of the task (coherent capture)
+    /// Owning references to the streamers above (RM-112): released only
+    /// when this object is destroyed, i.e. after its thread was joined (or
+    /// on that thread). The raw pointers used to outlive their owners when
+    /// two teardowns overlapped: TSan saw an IQStreamer freed by the
+    /// activation thread while the executor thread had read it unjoined.
+    std::vector<std::shared_ptr<IQStreamer>> keep_alive_;
 
     /// Rolling pre-trigger buffer of one stream (all its channels).
     struct Ring

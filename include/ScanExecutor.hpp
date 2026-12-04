@@ -25,6 +25,7 @@ or the task is cancelled.
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -54,6 +55,13 @@ public:
     ScanExecutor& operator=(const ScanExecutor&) = delete;
 
     void start();
+
+    /// Hold the streamers for this object's lifetime (see keep_alive_).
+    void keepAlive(std::vector<std::shared_ptr<IQStreamer>> s)
+    {
+        keep_alive_ = std::move(s);
+    }
+
     void stop();
 
     bool isRunning() const
@@ -71,15 +79,21 @@ private:
     ScanParams               params_;
     RetuneFn                 retune_;
     std::vector<IQStreamer*> streamers_;
-    DoneCb                   done_;
-    int                      settle_reads_   = 2;  ///< reads drained per retune (RM-65)
-    int64_t                  settle_samples_ = 0;  ///< or samples (RM-77)
-    std::atomic<bool>        running_{false};
-    std::atomic<int>         step_{0};
-    std::thread              thread_;
-    std::mutex               wait_mu_;  // dwell wait; stop() notifies
-    std::condition_variable  wait_cv_;
-    void                     loop();
+    /// Owning references to the streamers above (RM-112): released only
+    /// when this object is destroyed, i.e. after its thread was joined (or
+    /// on that thread). The raw pointers used to outlive their owners when
+    /// two teardowns overlapped: TSan saw an IQStreamer freed by the
+    /// activation thread while the executor thread had read it unjoined.
+    std::vector<std::shared_ptr<IQStreamer>> keep_alive_;
+    DoneCb                                   done_;
+    int                     settle_reads_   = 2;  ///< reads drained per retune (RM-65)
+    int64_t                 settle_samples_ = 0;  ///< or samples (RM-77)
+    std::atomic<bool>       running_{false};
+    std::atomic<int>        step_{0};
+    std::thread             thread_;
+    std::mutex              wait_mu_;  // dwell wait; stop() notifies
+    std::condition_variable wait_cv_;
+    void                    loop();
 };
 }  // namespace sdr
 
