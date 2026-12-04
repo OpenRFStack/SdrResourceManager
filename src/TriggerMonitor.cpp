@@ -91,6 +91,34 @@ float TriggerMonitor::rmsDbfs(const float* b, int n)
     return 10.f * std::log10(sq / (float)n + 1e-30f);
 }
 
+// Threshold per BLK window: a short burst is not diluted by a 4096-sample
+// read. Only whole windows from the start were tested, so up to BLK-1 samples
+// at the end of a read that is not a multiple of BLK (all but the first BLK
+// when n < 2*BLK) were never looked at: a burst there was missed (RM-106).
+// The last window now ends at n, overlapping the previous one.
+bool TriggerMonitor::crossesThreshold(const float* b, int n, float threshold_dbfs, float* rms)
+{
+    float r = -1e30f;
+    if (n > 0)
+    {
+        const int len  = std::min(BLK, n);
+        const int last = n - len;
+        for (int o = 0;; o = std::min(o + BLK, last))
+        {
+            r = rmsDbfs(b + 2 * o, len);
+            if (r >= threshold_dbfs)
+            {
+                *rms = r;
+                return true;
+            }
+            if (o == last)
+                break;
+        }
+    }
+    *rms = r;
+    return false;
+}
+
 void TriggerMonitor::Ring::init(int channels, size_t capacity)
 {
     nch = std::max(1, channels);
@@ -219,20 +247,8 @@ void TriggerMonitor::loop()
         consecutive_errors = 0;
         const int n        = std::min(ret, RD);
         prim.push(bufs, (size_t)n);
-        // Threshold per BLK sub-block: a short burst is not diluted by a
-        // 4096-sample read.
-        float rms   = -1e30f;
-        bool  fired = false;
-        for (int o = 0; o + BLK <= n || (o == 0 && n > 0); o += BLK)
-        {
-            rms = rmsDbfs(ch_buf[0].data() + 2 * o, std::min(BLK, n - o));
-            if (rms >= params_.threshold_dbfs)
-            {
-                fired = true;
-                break;
-            }
-        }
-        if (!fired)
+        float rms = -1e30f;
+        if (!crossesThreshold(ch_buf[0].data(), n, params_.threshold_dbfs, &rms))
             continue;
 
         spdlog::info("TriggerMonitor [{}] TRIGGERED {:.1f}dBFS", task_id_, rms);

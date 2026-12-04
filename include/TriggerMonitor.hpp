@@ -64,6 +64,11 @@ public:
         return captures_.load();
     }
 
+    /// True if any BLK-sample window of the n complex samples in b reaches
+    /// threshold_dbfs; *rms gets that window's level (or the last one's).
+    /// Covers the tail of a read that is not a multiple of BLK (RM-106).
+    static bool crossesThreshold(const float* b, int n, float threshold_dbfs, float* rms);
+
 private:
     std::string              task_id_;
     TriggerParams            params_;
@@ -92,8 +97,8 @@ private:
     static constexpr int BLK = 256;  ///< threshold test granularity (samples)
     static constexpr int RD =
         4096;  ///< samples per monitor read (was BLK: ~39 k reads/s at 10 MS/s)
-    void  loop();
-    float rmsDbfs(const float* b, int n);
+    void         loop();
+    static float rmsDbfs(const float* b, int n);
 };
 }  // namespace sdr
 

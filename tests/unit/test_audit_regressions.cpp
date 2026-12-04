@@ -32,6 +32,7 @@ Contact author for permission: https://github.com/OpenRFStack
 #include "ResourceManager.hpp"
 #include "ScanExecutor.hpp"
 #include "SpectrumTimeline.hpp"
+#include "TriggerMonitor.hpp"
 #include "sdr/Types.hpp"
 
 #include <SoapySDR/Device.hpp>
@@ -2599,3 +2600,27 @@ Subject to Personal Use License
 https://github.com/OpenRFStack
 ========================================================================
 */
+
+// RM-106: the trigger threshold was tested on whole 256-sample windows from
+// the start of each read only; the tail of a read that is not a multiple of
+// 256 was never looked at, so a short burst there went unseen.
+TEST(AuditRegression, RM106_BurstAtTheEndOfAReadTriggers)
+{
+    // A 100-sample burst fills a 256 window to -1.1 dBFS; a partial overlap
+    // (the old code's view of n=300) stays below -2.
+    for (int n : {4000, 300, 700, 4096, 100})
+    {
+        std::vector<float> b(2 * (size_t)n, 0.f);
+        const int          burst = std::min(n, 100);  // last 100 samples
+        for (int i = n - burst; i < n; ++i)
+            b[2 * (size_t)i] = b[2 * (size_t)i + 1] = 1.f;
+        float rms = 0;
+        EXPECT_TRUE(TriggerMonitor::crossesThreshold(b.data(), n, -2.f, &rms))
+            << "burst in the last " << burst << " of " << n << " samples missed";
+        EXPECT_GT(rms, -2.f);
+        std::fill(b.begin(), b.end(), 0.f);
+        EXPECT_FALSE(TriggerMonitor::crossesThreshold(b.data(), n, -2.f, &rms)) << n;
+    }
+    float rms = 0;
+    EXPECT_FALSE(TriggerMonitor::crossesThreshold(nullptr, 0, -2.f, &rms));
+}
