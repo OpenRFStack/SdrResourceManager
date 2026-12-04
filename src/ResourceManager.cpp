@@ -963,10 +963,10 @@ TaskResponse ResourceManager::doAcceptStandard(const TaskRequest& req)
         resp.streams);
 
     auto rec = newRecord(req, task_id, t_start, t_stop, {alloc});
-    spdlog::info("ResourceManager: task {} ACCEPTED on {} state={}",
-                 task_id,
-                 alloc.device_id,
-                 taskStateToString(rec.state));
+    spdlog::debug("ResourceManager: task {} ACCEPTED on {} state={}",
+                  task_id,
+                  alloc.device_id,
+                  taskStateToString(rec.state));
     commitTask(std::move(rec), req.rf);
     return resp;
 }
@@ -2369,6 +2369,7 @@ void ResourceManager::activateTask(const std::string& task_id)
         std::lock_guard lock(reg_mu_);
         activating_[task_id] = std::this_thread::get_id();
     }
+
     // On every exit: release the reservations a teardown deferred to us
     // (RM-102) — by then any stream this activation opened is closed.
     struct ActivationExit
@@ -2389,6 +2390,7 @@ void ResourceManager::activateTask(const std::string& task_id)
             rm->activation_cv_.notify_all();
         }
     } activation_exit{this, task_id};
+
     TaskRecord  rec;
     GainRequest gains;
     {
@@ -2903,7 +2905,7 @@ void ResourceManager::activateTask(const std::string& task_id)
     std::string dev_list;
     for (auto& a : rec.allocations)
         dev_list += a.device_id + " ";
-    spdlog::info("activateTask [{}] RUNNING on [{}]", task_id, dev_list);
+    spdlog::debug("activateTask [{}] RUNNING on [{}]", task_id, dev_list);
     notifyStateChange(task_id);
 }
 
@@ -2982,8 +2984,13 @@ void ResourceManager::teardownTask(const std::string&       task_id,
                                    bool                     already_terminal,
                                    std::vector<std::string> hw_ids)
 {
-    spdlog::info(
-        "deactivateTask [{}] → {} reason={}", task_id, taskStateToString(terminal_state), reason);
+    // Normal completion at debug (scan tasks end ~60/s with four scanners);
+    // cancellations / failures keep their reason at info.
+    spdlog::log(terminal_state == TaskState::COMPLETED ? spdlog::level::debug : spdlog::level::info,
+                "deactivateTask [{}] → {} reason={}",
+                task_id,
+                taskStateToString(terminal_state),
+                reason);
 
     // Stop runtime objects.
     // IMPORTANT: scan_exec/trig_mon are moved out of the runtime and stopped
@@ -3036,7 +3043,7 @@ void ResourceManager::teardownTask(const std::string&       task_id,
         {
             std::lock_guard lock(rt_mu_);
             auto            it = runtimes_.find(task_id);
-            had_runtime     = it != runtimes_.end();
+            had_runtime        = it != runtimes_.end();
             if (it != runtimes_.end())
             {
                 auto& rt = it->second;
@@ -3119,8 +3126,7 @@ void ResourceManager::teardownTask(const std::string&       task_id,
         {
             std::lock_guard lock(reg_mu_);
             auto            a = activating_.find(task_id);
-            if (!had_runtime && a != activating_.end()
-                && a->second != std::this_thread::get_id())
+            if (!had_runtime && a != activating_.end() && a->second != std::this_thread::get_id())
             {
                 release_pending_.insert(task_id);
                 defer = true;

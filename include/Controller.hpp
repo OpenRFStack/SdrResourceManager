@@ -108,6 +108,14 @@ private:
 
     std::chrono::steady_clock::time_point start_time_;
 
+    /// Counts for the once-a-minute task summary (routine per-task lines are
+    /// at debug).
+    struct Summary
+    {
+        std::atomic<long> accepted{0}, rejected{0}, completed{0}, cancelled{0}, failed{0};
+        std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    } sum_;
+
     void onMessage(const std::string& body, const std::string& reply_to);
     void onTaskStateChanged(const TaskRecord& rec);
     void schedulerLoop();

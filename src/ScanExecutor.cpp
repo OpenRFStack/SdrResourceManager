@@ -50,10 +50,10 @@ void ScanExecutor::start()
     if (running_.exchange(true))
         return;
     thread_ = std::thread(&ScanExecutor::loop, this);
-    spdlog::info("ScanExecutor [{}] started {} entries repeat={}",
-                 task_id_,
-                 params_.entries.size(),
-                 params_.repeat);
+    spdlog::debug("ScanExecutor [{}] started {} entries repeat={}",
+                  task_id_,
+                  params_.entries.size(),
+                  params_.repeat);
 }
 
 void ScanExecutor::stop()
@@ -158,7 +158,7 @@ void ScanExecutor::loop()
         if (!params_.repeat)
             go = false;
     }
-    spdlog::info("ScanExecutor [{}] done", task_id_);
+    spdlog::debug("ScanExecutor [{}] done", task_id_);
     if (done_)
         done_(task_id_, ok);
 }

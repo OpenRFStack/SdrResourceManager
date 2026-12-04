@@ -198,6 +198,7 @@ void Controller::admissionLoop()
             admission_q_.pop_front();
         }
         auto resp = rm_->tryAccept(item.first);
+        ++(resp.accepted ? sum_.accepted : sum_.rejected);
         amqp_->sendResponse(MessageCodec::encodeTaskResponse(resp), item.second);
     }
 }
@@ -298,7 +299,29 @@ void Controller::onTaskStateChanged(const TaskRecord& rec)
     std::vector<StreamMetrics> m    = rec.stream_metrics;
     auto                       body = MessageCodec::encodeTaskStatus(rec, m);
     amqp_->sendStatus(body);
-    spdlog::info("TaskStatus [{}] → {}", rec.task_id, taskStateToString(rec.state));
+    // Per-task lifecycle at debug except abnormal endings: ~10 info lines per
+    // task ran the RM at 500 lines/s under four sweeping scanners, past
+    // journald's default rate limit (which then drops errors too). Counts go
+    // in the once-a-minute summary (watchdogLoop).
+    switch (rec.state)
+    {
+        case TaskState::COMPLETED:
+            ++sum_.completed;
+            break;
+        case TaskState::CANCELLED:
+            ++sum_.cancelled;
+            break;
+        case TaskState::FAILED:
+            ++sum_.failed;
+            break;
+        default:
+            break;
+    }
+    // (deactivateTask logs cancellations with their reason.)
+    spdlog::log(rec.state == TaskState::FAILED ? spdlog::level::info : spdlog::level::debug,
+                "TaskStatus [{}] → {}",
+                rec.task_id,
+                taskStateToString(rec.state));
 }
 
 // ── Background threads ───────────────────────────────────────────────────
@@ -336,6 +359,23 @@ void Controller::watchdogLoop()
         if (!sleepResponsive(cfg_.policy.watchdog_tick_ms))
             break;
         rm_->watchdogTick();
+        if (const auto now = steady_clock::now(); now - sum_.since >= minutes(1))
+        {
+            const long a = sum_.accepted.exchange(0), r = sum_.rejected.exchange(0),
+                       c = sum_.completed.exchange(0), x = sum_.cancelled.exchange(0),
+                       f = sum_.failed.exchange(0);
+            if (a || r || c || x || f)
+                spdlog::info("Tasks in the last {:.0f} s: {} accepted, {} rejected, {} completed, "
+                             "{} cancelled, {} failed; {} running",
+                             duration<double>(now - sum_.since).count(),
+                             a,
+                             r,
+                             c,
+                             x,
+                             f,
+                             rm_->countByState(TaskState::RUNNING));
+            sum_.since = now;
+        }
     }
 }
 

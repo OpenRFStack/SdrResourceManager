@@ -396,7 +396,7 @@ void IQStreamer::start()
         }
     }
     thread_ = std::thread(&IQStreamer::workerLoop, this);
-    spdlog::info("IQStreamer [{}] started", cfg_.stream_id);
+    spdlog::debug("IQStreamer [{}] started", cfg_.stream_id);
 }
 
 void IQStreamer::stop()
@@ -427,11 +427,12 @@ void IQStreamer::stop()
         subbands_.clear();
     }
     std::lock_guard lock(mu_);
-    spdlog::info("IQStreamer [{}] stopped pkts={} oflw={} dropped={}",
-                 cfg_.stream_id,
-                 metrics_.packets_sent,
-                 metrics_.overflows,
-                 packets_dropped_);
+    spdlog::log(metrics_.overflows || packets_dropped_ ? spdlog::level::info : spdlog::level::debug,
+                "IQStreamer [{}] stopped pkts={} oflw={} dropped={}",
+                cfg_.stream_id,
+                metrics_.packets_sent,
+                metrics_.overflows,
+                packets_dropped_);
 }
 
 // ── Tune helpers ─────────────────────────────────────────────────────────────
