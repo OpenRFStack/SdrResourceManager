@@ -26,11 +26,26 @@ Contact author for permission: https://github.com/OpenRFStack
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
 namespace sdr
 {
+namespace
+{
+// RM-107: one warning per radio for driver timestamps that disagree with the
+// sample count (later streams on that radio log it at debug).
+bool firstTimeDisagreement(const void* dev)
+{
+    static std::mutex            mu;
+    static std::set<const void*> seen;
+    std::lock_guard              lk(mu);
+    return seen.insert(dev).second;
+}
+}  // namespace
+
 using namespace std::chrono;
 
 namespace
@@ -798,12 +813,16 @@ void IQStreamer::workerLoop()
                         std::max(1e6, 0.005 * (double)hw_ref_samples * ns_per_sample);
                     if (std::abs(got) > tol)
                     {
-                        spdlog::warn("IQStreamer [{}] driver timestamps disagree with the sample "
-                                     "count ({:+.1f} ms after {} samples) — using the sample "
-                                     "clock",
-                                     cfg_.stream_id,
-                                     got / 1e6,
-                                     hw_ref_samples);
+                        // Warn once per radio: a driver with broken time
+                        // (RTL-SDR) hit this on every stream, ~1/s under load.
+                        spdlog::log(firstTimeDisagreement(dev_) ? spdlog::level::warn
+                                                                : spdlog::level::debug,
+                                    "IQStreamer [{}] driver timestamps disagree with the sample "
+                                    "count ({:+.1f} ms after {} samples) — using the sample "
+                                    "clock",
+                                    cfg_.stream_id,
+                                    got / 1e6,
+                                    hw_ref_samples);
                         use_hw_time     = false;
                         accum_ns        = (double)next_ts;
                         samples_at_rate = 0;
