@@ -2624,3 +2624,54 @@ TEST(AuditRegression, RM106_BurstAtTheEndOfAReadTriggers)
     float rms = 0;
     EXPECT_FALSE(TriggerMonitor::crossesThreshold(nullptr, 0, -2.f, &rms));
 }
+
+// RM-110 (found by the RM-108 fuzzer under UBSan): IMMEDIATE stop time was
+// now + duration_ms — signed overflow for a huge duration (UB; in practice
+// the stop wrapped before the start). Beyond 100 years it is open-ended.
+TEST(AuditRegression, RM110_HugeImmediateDurationDoesNotOverflow)
+{
+    FakeSoapy::reset();
+    ResourceManager rm(cfgA(1, 47'460, 47'479), noopState, noopErr);
+    ASSERT_EQ(rm.openDevices(), 1);
+    for (int64_t dur : {std::numeric_limits<int64_t>::max(), int64_t{4'000'000'000'000'000'000}})
+    {
+        UdpRx rx;
+        auto  t    = continuousReq("huge-" + std::to_string(dur), 915e6, 200e3, 1e6, 1, {rx.port});
+        t.msg_type = "TASK_REQUEST_IMMEDIATE";
+        t.schedule_mode = ScheduleMode::IMMEDIATE;
+        t.duration_ms   = dur;
+        const auto r    = rm.tryAccept(t);
+        ASSERT_TRUE(r.accepted) << r.reject_reason;
+        bool found = false;
+        for (const auto& rec : rm.getActiveTasks())
+            if (rec.task_id == r.task_id)
+            {
+                found = true;
+                EXPECT_GE(rec.stop_time_ms, rec.start_time_ms) << "stop wrapped before start";
+                EXPECT_EQ(rec.stop_time_ms, TIME_INFINITE);
+            }
+        EXPECT_TRUE(found);
+        rm.stopTask(r.task_id, "stop", "test", /*async=*/false);
+    }
+}
+
+// RM-111 (found by the RM-108 fuzzer): a non-IPv4 streaming.dest_ip (host
+// name, device id, garbage) was accepted; every stream then failed to open
+// at activation and the task held its radio streaming nowhere.
+TEST(AuditRegression, RM111_NonIpv4DestinationIsRejectedAtAdmission)
+{
+    FakeSoapy::reset();
+    ResourceManager rm(cfgA(1, 47'480, 47'499), noopState, noopErr);
+    ASSERT_EQ(rm.openDevices(), 1);
+    for (const char* bad : {"fake-4", "localhost", "256.1.1.1", "::1", "10.0.0.1 "})
+    {
+        auto t              = continuousReq(std::string("bad-") + bad, 915e6, 200e3, 1e6, 1);
+        t.streaming.dest_ip = bad;
+        const auto r        = rm.tryAccept(t);
+        EXPECT_FALSE(r.accepted) << bad;
+        EXPECT_EQ(r.reject_code, RejectCode::INVALID_REQUEST) << bad;
+    }
+    UdpRx rx;
+    auto  ok = continuousReq("good", 915e6, 200e3, 1e6, 1, {rx.port});
+    EXPECT_TRUE(rm.tryAccept(ok).accepted);
+}

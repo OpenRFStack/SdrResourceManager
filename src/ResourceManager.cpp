@@ -15,6 +15,7 @@ Contact author for permission: https://github.com/OpenRFStack
 #include "Ddc.hpp"
 #include "sdr/MessageCodec.hpp"
 
+#include <arpa/inet.h>
 #include <spdlog/spdlog.h>
 #include <uuid/uuid.h>
 
@@ -538,6 +539,21 @@ TaskResponse ResourceManager::tryAcceptOnce(const TaskRequest& req, SnapshotResu
     // Phase 0: type routing.
     if (req.msg_type == "TASK_REQUEST_SNAPSHOT")
         return doAcceptSnapshot(req, snapshot_out);
+    // The streamers need a dotted IPv4 destination: a host name (or any
+    // other string) was accepted, then every stream failed to open at
+    // activation and the task held its radio streaming nowhere (RM-111,
+    // found by the RM-108 fuzzer). Empty = no destination, as before.
+    if (in_addr a{}; !req.streaming.dest_ip.empty()
+                     && ::inet_pton(AF_INET, req.streaming.dest_ip.c_str(), &a) != 1)
+    {
+        TaskResponse resp;
+        resp.request_id     = req.request_id;
+        resp.correlation_id = req.correlation_id;
+        resp.reject_code    = RejectCode::INVALID_REQUEST;
+        resp.reject_reason  = "streaming.dest_ip must be a dotted IPv4 address (got '"
+                             + req.streaming.dest_ip.substr(0, 64) + "')";
+        return resp;
+    }
     // Each handler plans without locks and takes accept_mu_ only to
     // re-validate its choice and insert the reservation (optimistic
     // admission) — holding it for the whole search serialised every request
@@ -770,10 +786,17 @@ TaskResponse ResourceManager::doAcceptStandard(const TaskRequest& req)
             }
             break;
         case ScheduleMode::IMMEDIATE:
+        {
+            // now + duration overflowed int64 for a huge duration_ms (UB; the
+            // stop time wrapped before the start). Beyond 100 years the task
+            // is open-ended (RM-110, found by the RM-108 fuzzer under UBSan).
+            static constexpr int64_t kMaxDurationMs = 100LL * 365 * 24 * 3600 * 1000;
+            const int64_t            dur =
+                req.duration_ms > 0 ? req.duration_ms : cfg_.policy.default_task_timeout_ms;
             t_start = now;
-            t_stop  = (req.duration_ms > 0) ? now + req.duration_ms
-                                            : now + cfg_.policy.default_task_timeout_ms;
+            t_stop  = dur > kMaxDurationMs ? TIME_INFINITE : now + dur;
             break;
+        }
         case ScheduleMode::CONTINUOUS:
             t_start = now;
             t_stop  = TIME_INFINITE;
@@ -3047,8 +3070,10 @@ void ResourceManager::teardownTask(const std::string&       task_id,
             if (it != runtimes_.end())
             {
                 auto& rt = it->second;
-                // An executor attached after we looked above (orphaned runtime
-                // race) is still stopped below, after the streams are gone.
+                // An executor attached after we looked above (stop during
+                // activation): stopped below BEFORE the streams close — it was
+                // stopped after them, and the trigger monitor read a closed
+                // stream (heap-use-after-free found by the RM-108 fuzzer).
                 if (rt.scan_exec)
                     scan_exec_to_stop = std::move(rt.scan_exec);
                 if (rt.trig_mon)
@@ -3097,6 +3122,13 @@ void ResourceManager::teardownTask(const std::string&       task_id,
                 runtimes_.erase(it);
             }
         }
+        // Executors first: the trigger monitor reads the stream, the scan
+        // thread drives the streamers. Their done-callbacks find the task
+        // terminal and its runtime gone, so they take no hardware lock.
+        if (scan_exec_to_stop)
+            scan_exec_to_stop->stop();
+        if (trig_mon_to_stop)
+            trig_mon_to_stop->stop();
         for (auto& st : to_stop)  // before the streams they read are closed
             st->stop();
         for (auto& [d, s] : to_close)
